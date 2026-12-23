@@ -2,3 +2,19 @@ __pycache__/
 .venv/
 venv/
 .env
+# Virtual Environment
+venv/
+.venv/
+
+# Environment variables
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Testing
+.pytest_cache/
+
+# IDE
+.vscode/
