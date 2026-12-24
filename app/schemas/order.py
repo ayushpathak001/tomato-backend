@@ -8,7 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field
 class OrderStatus(str, Enum):
     PENDING_PAYMENT = "pending_payment"
     CREATED = "created"
+    PLACED = "placed"
+    ACCEPTED = "accepted"
     PREPARING = "preparing"
+    READY = "ready"
     READY_FOR_DISPATCH = "ready_for_dispatch"
     DISPATCHING = "dispatching"
     ASSIGNED = "assigned"

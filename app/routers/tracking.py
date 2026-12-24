@@ -36,7 +36,7 @@ async def _authorize_order_view(db: AsyncSession, order: Order, user: User) -> N
             return
     if role == "restaurant":
         restaurant = (
-            await db.execute(select(Restaurant).where(Restaurant.owner_id == user.id))
+            await db.execute(select(Restaurant).where(Restaurant.user_id == user.id))
         ).scalar_one_or_none()
         if restaurant and order.restaurant_id == restaurant.id:
             return
@@ -56,7 +56,7 @@ async def _build_snapshot(db: AsyncSession, order: Order) -> dict:
                 rider_ping = {"lat": rider.lat, "lng": rider.lng, "speed_mps": None}
 
         if rider_ping:
-            if order.status == OrderStatus.PICKED_UP.value:
+            if getattr(order.status, "value", order.status) == OrderStatus.PICKED_UP.value:
                 target_lat, target_lng = order.dropoff_lat, order.dropoff_lng
             else:
                 restaurant = (
@@ -70,13 +70,13 @@ async def _build_snapshot(db: AsyncSession, order: Order) -> dict:
                 rider_lng=rider_ping["lng"],
                 target_lat=target_lat,
                 target_lng=target_lng,
-                order_status=str(order.status),
+                order_status=getattr(order.status, "value", str(order.status)),
                 speed_mps=rider_ping.get("speed_mps"),
             )
 
     return {
         "order_id": str(order.id),
-        "status": str(order.status),
+        "status": getattr(order.status, "value", str(order.status)),
         "rider_id": str(order.rider_id) if order.rider_id else None,
         "rider_location": (
             {"lat": rider_ping["lat"], "lng": rider_ping["lng"]} if rider_ping else None

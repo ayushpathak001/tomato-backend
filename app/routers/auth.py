@@ -11,6 +11,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.user import User
+from app.models.rider import Rider, RiderStatus
 from app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
@@ -87,6 +88,17 @@ async def register(
 
     user = User(**user_kwargs)
     db.add(user)
+    await db.flush()
+
+    if payload.role == UserRole.RIDER:
+        db.add(Rider(
+            user_id=user.id,
+            active_orders=0,
+            is_online=False,
+            max_active_orders=2,
+            status=RiderStatus.OFFLINE.value,
+        ))
+
     await db.commit()
     await db.refresh(user)
     return user

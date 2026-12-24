@@ -230,7 +230,7 @@ async def run_sim(args: argparse.Namespace) -> None:
         # 1. Bootstrap riders
         riders: list[RiderSession] = []
         for idx in range(args.riders):
-            email = f"sim.rider{idx}@tomato.local"
+            email = f"sim.rider{idx}@example.com"
             password = args.password
             token = await _register_or_login(
                 client, email, password, f"Sim Rider {idx}", "rider"
@@ -286,14 +286,14 @@ async def run_sim(args: argparse.Namespace) -> None:
         if args.orders > 0:
             customer_token = await _register_or_login(
                 client,
-                "sim.customer@tomato.local",
+                "sim.customer@example.com",
                 args.password,
                 "Sim Customer",
                 "customer",
             )
             restaurant_token = await _register_or_login(
                 client,
-                "sim.restaurant@tomato.local",
+                "sim.restaurant@example.com",
                 args.password,
                 "Sim Restaurant",
                 "restaurant",

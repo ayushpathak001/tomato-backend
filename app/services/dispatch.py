@@ -19,6 +19,12 @@ DEFAULT_OFFER_TTL_SECONDS = 20
 RIDER_GEO_KEY = "tomato:geo:riders"
 
 
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     r = 6371.0
     dlat = radians(lat2 - lat1)
@@ -69,7 +75,7 @@ async def find_candidate_riders(
     except Exception:
         candidate_ids = []
 
-    stmt = select(Rider).where(
+    stmt = select(Rider).    where(
         and_(
             Rider.is_online.is_(True),
             Rider.active_orders < Rider.max_active_orders,
@@ -181,7 +187,7 @@ async def accept_delivery_offer(
         offer_status = getattr(offer.status, "value", offer.status)
         if str(offer_status).lower() != OfferStatus.PENDING.value:
             return {"ok": False, "reason": "offer_not_pending"}
-        if offer.expires_at <= now:
+        if _as_utc(offer.expires_at) <= now:
             offer.status = OfferStatus.EXPIRED.value
             offer.responded_at = now
             return {"ok": False, "reason": "offer_expired"}
@@ -245,19 +251,51 @@ async def accept_delivery_offer(
     return {"ok": True, "order_id": str(offer.order_id), "rider_id": str(offer.rider_id)}
 
 
+async def reject_delivery_offer(
+    db: AsyncSession,
+    offer_id: UUID | str,
+    rider_id: UUID | str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+
+    async with db.begin():
+        offer = (
+            await db.execute(
+                select(DeliveryOffer)
+                .where(DeliveryOffer.id == offer_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if offer is None:
+            return {"ok": False, "reason": "offer_not_found"}
+        if str(offer.rider_id) != str(rider_id):
+            return {"ok": False, "reason": "wrong_rider"}
+
+        offer_status = getattr(offer.status, "value", offer.status)
+        if str(offer_status).lower() != OfferStatus.PENDING.value:
+            return {"ok": False, "reason": "offer_not_pending"}
+
+        offer.status = OfferStatus.REJECTED.value
+        offer.responded_at = now
+
+    return {"ok": True, "order_id": str(offer.order_id), "rider_id": str(offer.rider_id)}
+
+
 async def expire_stale_offers_and_requeue(db: AsyncSession, batch_size: int = 50) -> int:
     now = datetime.now(timezone.utc)
     stmt = (
         select(DeliveryOffer)
         .where(
-            and_(
-                DeliveryOffer.status == OfferStatus.PENDING.value,
-                DeliveryOffer.expires_at <= now,
-            )
+            DeliveryOffer.status == OfferStatus.PENDING.value
         )
         .limit(batch_size)
     )
-    expired_offers = list((await db.execute(stmt)).scalars().all())
+    pending_offers = list((await db.execute(stmt)).scalars().all())
+    expired_offers = [
+        offer for offer in pending_offers
+        if _as_utc(offer.expires_at) <= now
+    ]
     if not expired_offers:
         return 0
 

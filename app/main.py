@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.core.redis import close_redis
-from app.routers import auth, orders, restaurants, riders, tracking
+from app.routers import auth, offers, orders, restaurants, riders, tracking, webhooks
 
 
 @asynccontextmanager
@@ -25,6 +25,8 @@ app.include_router(orders.router)
 app.include_router(riders.router)
 app.include_router(tracking.router)
 app.include_router(restaurants.router)
+app.include_router(offers.router)
+app.include_router(webhooks.router)
 
 @app.get("/")
 async def root():

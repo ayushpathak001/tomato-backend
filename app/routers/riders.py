@@ -129,7 +129,7 @@ async def ingest_location_ping(
             rider_lng=payload.lng,
             target_lat=target_lat,
             target_lng=target_lng,
-            order_status=str(order.status),
+            order_status=getattr(order.status, "value", str(order.status)),
             speed_mps=payload.speed_mps,
         )
 
@@ -137,7 +137,7 @@ async def ingest_location_ping(
             str(order.id),
             {
                 "order_id": str(order.id),
-                "status": str(order.status),
+                "status": getattr(order.status, "value", str(order.status)),
                 "rider_id": str(rider.id),
                 "rider_location": {
                     "lat": payload.lat,

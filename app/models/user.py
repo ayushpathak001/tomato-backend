@@ -62,3 +62,11 @@ class User(Base):
         back_populates="user",
         uselist=False
     )
+
+    @property
+    def full_name(self) -> str:
+        return self.name
+
+    @full_name.setter
+    def full_name(self, value: str) -> None:
+        self.name = value

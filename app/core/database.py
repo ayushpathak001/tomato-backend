@@ -9,12 +9,11 @@ from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
 
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    echo=False,
-    pool_size=20,
-    max_overflow=10
-)
+engine_options: dict[str, object] = {"echo": False}
+if not settings.DATABASE_URL.startswith("sqlite+"):
+    engine_options.update({"pool_size": 20, "max_overflow": 10})
+
+engine = create_async_engine(settings.DATABASE_URL, **engine_options)
 
 
 AsyncSessionLocal = async_sessionmaker(

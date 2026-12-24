@@ -2,7 +2,7 @@
 
 > **Async real-time food delivery dispatch, rider geo-tracking, and live order streaming backend** built with FastAPI, PostgreSQL 17, and Redis 7.
 
-Tomato Live is designed to handle high-frequency rider GPS pings (every 5 seconds), atomic order dispatching with strict capacity enforcement, and low-latency live order tracking over **Server-Sent Events (SSE)** and **WebSockets** — without hammering the relational database with GPS write amplification.
+Tomato Live is designed to handle high-frequency rider GPS pings (every 5 seconds), atomic order dispatching with strict capacity enforcement, HMAC-verified payment webhooks, and low-latency live order tracking over **Server-Sent Events (SSE)** and **WebSockets** — without hammering the relational database with GPS write amplification.
 
 ---
 
@@ -10,6 +10,10 @@ Tomato Live is designed to handle high-frequency rider GPS pings (every 5 second
 
 - **Async-First API (`FastAPI` + `AsyncSQLAlchemy`)** — Non-blocking I/O across PostgreSQL 17 and Redis 7.
 - **Role-Based JWT Auth** — Secure registration, bcrypt password hashing, JWT access tokens, and role guards (`customer`, `restaurant`, `rider`, `admin`).
+- **Hardened Order Lifecycle** — Explicit state transition guards, `Idempotency-Key` support on `POST /orders`, rollback-safe SQLAlchemy error handling (`409` / `503`), and safe dispatch enqueueing.
+- **Atomic Rider Offers & Capacity Control** — `SELECT ... FOR UPDATE` rider locking, `max_active_orders` enforcement, conditional `UPDATE ... WHERE rider_id IS NULL` to prevent double assignment, and rejection cooldown keys (`tomato:offer:rejected:{order_id}:{rider_id}`).
+- **HMAC Payment Webhooks & Idempotency** — Raw-body SHA-256 HMAC verification (`X-Signature-256`) with `hmac.compare_digest` plus Redis `SET ... NX EX` deduplication.
+- **Dispatch Retry / Outbox Sweep** — Background sweep in `dispatch_worker.py` that re-enqueues stuck `ready_for_dispatch` orders (`rider_id IS NULL`) using Redis lock guards.
 - **Redis Geo & Low-Latency Pings** — Stores live rider coordinates in `tomato:geo:riders` (`GEOADD`) and metadata (heading, speed, timestamp) in expiring Redis hashes (`HSET` + TTL) instead of writing every 5s ping to Postgres.
 - **Live Order Tracking (SSE + WebSockets)** — Publishes real-time location events over Redis Pub/Sub (`tomato:tracking:order:{order_id}`) with initial snapshot hydration and keepalive heartbeats.
 - **ETA Calculation** — Uses Haversine distance with an urban road-factor multiplier (`1.35x`) and pickup buffer to calculate live ETAs dynamically based on order status (`assigned` vs. `picked_up`).
@@ -25,10 +29,18 @@ Tomato Live is designed to handle high-frequency rider GPS pings (every 5 second
 | **API Framework** | FastAPI (Python 3.11+) |
 | **Database** | PostgreSQL 17 (`asyncpg` + SQLAlchemy 2.0 Async) |
 | **Cache / Geo / PubSub** | Redis 7 (`redis-py` async) |
-| **Auth & Security** | JWT (`python-jose`, HS256), `passlib[bcrypt]` |
+| **Auth & Security** | JWT (`python-jose`, HS256), `passlib[bcrypt]`, HMAC-SHA256 webhooks |
 | **Config Management** | Pydantic Settings (`.env`) |
 | **Infrastructure** | Docker & Docker Compose |
-| **Testing / Simulation** | `httpx` async simulator |
+| **Testing / Simulation** | `pytest`, `pytest-asyncio`, `httpx` async simulator |
+
+---
+
+## Database setup
+
+After configuring `.env` and starting PostgreSQL/Redis with `docker compose up -d`,
+run `python -m app.init_db` to create or upgrade the database schema. Restart the API
+and dispatch worker after applying schema changes.
 
 ---
 
@@ -38,24 +50,75 @@ Tomato Live is designed to handle high-frequency rider GPS pings (every 5 second
 tomato-backend/
 ├── app/
 │   ├── core/
-│   │   ├── config.py          # Pydantic Settings & environment config
-│   │   ├── database.py        # Async SQLAlchemy engine & session factory
-│   │   ├── redis.py           # Async Redis client management
-│   │   └── security.py        # Password hashing, JWT & role guards
-│   ├── models/                # SQLAlchemy ORM models (User, Rider, Order, Restaurant)
+│   │   ├── config.py                  # Pydantic Settings & environment config
+│   │   ├── database.py                # Async SQLAlchemy engine & session factory
+│   │   ├── redis.py                   # Async Redis client management & dispatch queue helper
+│   │   └── security.py                # Password hashing, JWT & role guards
+│   ├── models/                        # SQLAlchemy ORM models (User, Rider, Order, Restaurant)
 │   ├── routers/
-│   │   ├── auth.py            # /auth/register, /auth/login, /auth/me
-│   │   ├── orders.py          # Order lifecycle endpoints
-│   │   ├── riders.py          # /riders/me, availability & /riders/me/ping
-│   │   └── tracking.py        # Snapshot, SSE stream & WebSocket live tracking
-│   ├── schemas/               # Pydantic request/response schemas
+│   │   ├── auth.py                    # /auth/register, /auth/login, /auth/me
+│   │   ├── orders.py                  # Order lifecycle endpoints (/orders, /ready, /status)
+│   │   ├── offers.py                  # Rider offer accept/reject & atomic assignment
+│   │   ├── riders.py                  # /riders/me, availability & /riders/me/ping
+│   │   ├── tracking.py                # Snapshot, SSE stream & WebSocket live tracking
+│   │   └── webhooks.py                # POST /webhooks/payments (HMAC + Redis idempotency)
+│   ├── schemas/                       # Pydantic request/response schemas & OrderStatus enum
 │   ├── services/
-│   │   └── geo_eta.py         # Haversine ETA, Redis Geo storage & Pub/Sub fan-out
+│   │   └── geo_eta.py                 # Haversine ETA, Redis Geo storage & Pub/Sub fan-out
 │   ├── workers/
-│   │   └── dispatch_worker.py # Async Redis dispatch worker
-│   └── main.py                # FastAPI app entry point & router wiring
+│   │   └── dispatch_worker.py         # Async Redis dispatch worker + stuck-order retry sweep
+│   ├── init_db.py                     # Schema initialization script
+│   ├── test_db.py                     # Database connectivity smoke test
+│   └── main.py                        # FastAPI app entry point & router wiring
 ├── simulator/
-│   └── ping_simulator.py      # Multi-rider 5s GPS ping & order simulator
-├── docker-compose.yml         # PostgreSQL 17 & Redis 7 services
-├── .env.example               # Environment variable template
-└── requirements.txt           # Python dependencies
+│   └── ping_simulator.py              # Multi-rider 5s GPS ping & order simulator
+├── tests/
+│   ├── conftest.py                    # Async pytest fixtures, FakeRedis & auth token helpers
+│   └── test_concurrency_and_webhooks.py # Race, capacity, HMAC/idempotency & transition tests
+├── docker-compose.yml                 # PostgreSQL 17 & Redis 7 services
+├── .env.example                       # Environment variable template
+└── requirements.txt                   # Python dependencies
+
+
+
+
+# Tomato Live Backend — Runbook & Key Execution Points
+
+Quick operational reference for running, testing, and verifying every file in `tomato-backend`.
+
+## Key Execution Rules
+- **Always use `venv`:** Activate `.venv` or `venv` before running any Python/Uvicorn/Pytest command.
+- **Prefer `python -m` on Windows PowerShell:** Keeps the repository root on `sys.path` so `app` and `tests/conftest.py` import cleanly.
+- **Separate concerns across terminals:** Run PostgreSQL/Redis in Docker, API in Terminal 1, dispatch worker in Terminal 2, and GPS/order simulator in Terminal 3.
+- **DB-first, Redis-second:** Commit durable PostgreSQL order/offer transitions before Redis enqueueing or key cleanup; never let Redis hiccups return opaque `500`s.
+- **Raw bytes for webhooks:** Sign the exact raw request body with HMAC-SHA256 (`X-Signature-256`) and verify idempotency via `event_id` / `Idempotency-Key`.
+
+## File-by-File Run Matrix
+
+| File / Module | Command | Purpose & Key Notes |
+| :--- | :--- | :--- |
+| `docker-compose.yml` | `docker compose up -d` | Starts PostgreSQL 17 and Redis 7 in the background. |
+| `.env.example` | `copy .env.example .env` | Creates local config; set `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`. |
+| `app/init_db.py` | `python -m app.init_db` | Creates/upgrades tables; re-run after ORM changes, then restart API and worker. |
+| `app/test_db.py` | `python -m pytest -v app/test_db.py` | Smoke-tests PostgreSQL connectivity before running API/concurrency tests. |
+| `app/main.py` | `python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000` | Starts FastAPI, wires routers (`auth`, `orders`, `offers`, `riders`, `tracking`, `webhooks`), exposes `/docs`. |
+| `app/workers/dispatch_worker.py` | `python -m app.workers.dispatch_worker` | Consumes Redis dispatch queue, respects offer rejection cooldowns, runs periodic stuck-order sweep. |
+| `simulator/ping_simulator.py` | `python -m simulator.ping_simulator` | Simulates multi-rider 5s GPS pings and test orders to exercise Redis Geo, ETA, and SSE/WebSockets. |
+| `tests/conftest.py` | *(auto-loaded by pytest)* | Supplies `FakeRedis`, JWT auth headers, ID fixtures, and dependency overrides; never run directly. |
+| `tests/test_concurrency_and_webhooks.py` | `python -m pytest -v tests/test_concurrency_and_webhooks.py` | Validates double-assignment `409`, `max_active_orders`, HMAC `401`, webhook idempotency, and transitions. |
+
+## Core Redis Keys to Watch
+- `tomato:geo:riders` — Live rider `GEOADD` coordinates.
+- `tomato:tracking:order:{order_id}` — Pub/Sub channel for SSE and WebSocket streams.
+- `tomato:offer:{order_id}:{rider_id}` — Active offer key cleared on accept/reject.
+- `tomato:offer:rejected:{order_id}:{rider_id}` — Cooldown TTL preventing immediate re-offers.
+- `tomato:webhook:payment:{event_id}` — `SET ... NX EX` deduplication guard for payment retries.
+- `tomato:dispatch:sweep:{order_id}` — Short lock guarding the background retry sweep.
+
+## Fast Verification Sequence
+```powershell
+cd C:\Users\AVADH TECHNO\OneDrive\Documents\GitHub\tomato-backend
+.\venv\Scripts\Activate.ps1
+docker compose up -d
+python -m app.init_db
+python -m pytest -v
