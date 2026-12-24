@@ -32,7 +32,7 @@ def _lerp_step(
     center_lat: float,
     center_lng: float,
     radius_deg: float,
-) -> tuple[float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float]:
     dlat = target_lat - lat
     dlng = target_lng - lng
     dist_deg = math.hypot(dlat, dlng)
@@ -298,13 +298,36 @@ async def run_sim(args: argparse.Namespace) -> None:
                 "Sim Restaurant",
                 "restaurant",
             )
+            restaurant_payload = {
+                "name": "Sim Restaurant",
+                "lat": args.center_lat,
+                "lng": args.center_lng,
+            }
+            restaurant_res = await client.post(
+                "/restaurants",
+                json=restaurant_payload,
+                headers=_auth_headers(restaurant_token),
+            )
+            if restaurant_res.status_code == 201:
+                restaurant_id = str(restaurant_res.json()["id"])
+            elif restaurant_res.status_code == 409:
+                restaurant_me = await client.get(
+                    "/restaurants/me",
+                    headers=_auth_headers(restaurant_token),
+                )
+                restaurant_me.raise_for_status()
+                restaurant_id = str(restaurant_me.json()["id"])
+            else:
+                raise RuntimeError(
+                    f"Restaurant bootstrap failed: {restaurant_res.status_code} {restaurant_res.text}"
+                )
             tasks.append(
                 asyncio.create_task(
                     _order_generator_loop(
                         client=client,
                         customer_token=customer_token,
                         restaurant_token=restaurant_token,
-                        restaurant_id=args.restaurant_id,
+                        restaurant_id=restaurant_id,
                         order_count=args.orders,
                         order_interval_seconds=args.order_interval,
                         center_lat=args.center_lat,

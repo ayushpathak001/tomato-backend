@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from math import asin, cos, radians, sin, sqrt
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,15 +27,23 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 2 * r * asin(sqrt(a))
 
 
-async def acquire_order_dispatch_lock(order_id: str, ttl: int = DISPATCH_LOCK_TTL_SECONDS) -> bool:
+async def acquire_order_dispatch_lock(order_id: str, ttl: int = DISPATCH_LOCK_TTL_SECONDS) -> str | None:
     redis_client = await get_redis()
     lock_key = f"tomato:lock:order:{order_id}"
-    return bool(await redis_client.set(lock_key, "1", nx=True, ex=ttl))
+    token = str(uuid4())
+    acquired = await redis_client.set(lock_key, token, nx=True, ex=ttl)
+    return token if acquired else None
 
 
-async def release_order_dispatch_lock(order_id: str) -> None:
+async def release_order_dispatch_lock(order_id: str, token: str) -> None:
     redis_client = await get_redis()
-    await redis_client.delete(f"tomato:lock:order:{order_id}")
+    lock_key = f"tomato:lock:order:{order_id}"
+    await redis_client.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        1,
+        lock_key,
+        token,
+    )
 
 
 async def find_candidate_riders(
@@ -89,56 +97,61 @@ async def create_next_delivery_offer(
     order_id: UUID | str,
     ttl_seconds: int = DEFAULT_OFFER_TTL_SECONDS,
 ) -> DeliveryOffer | None:
-    order = (await db.execute(select(Order).where(Order.id == order_id))).scalar_one_or_none()
-    if order is None or order.rider_id is not None:
-        return None
-    if str(order.status) in {OrderStatus.DELIVERED.value, OrderStatus.CANCELLED.value}:
-        return None
-
-    restaurant = (
-        await db.execute(select(Restaurant).where(Restaurant.id == order.restaurant_id))
-    ).scalar_one_or_none()
-    if restaurant is None or restaurant.lat is None or restaurant.lng is None:
-        return None
-
-    # Skip riders who already have a pending or rejected offer for this order
-    existing_offers = list(
-        (
+    async with db.begin():
+        order = (
             await db.execute(
-                select(DeliveryOffer).where(DeliveryOffer.order_id == order.id)
+                select(Order).where(Order.id == order_id).with_for_update()
             )
-        ).scalars().all()
-    )
-    excluded_rider_ids = {
-        str(o.rider_id)
-        for o in existing_offers
-        if str(o.status) in {OfferStatus.PENDING.value, OfferStatus.REJECTED.value}
-    }
+        ).scalar_one_or_none()
+        if order is None or order.rider_id is not None:
+            return None
+        status_value = getattr(order.status, "value", order.status)
+        if str(status_value).lower() in {OrderStatus.DELIVERED.value, OrderStatus.CANCELLED.value}:
+            return None
 
-    candidates = await find_candidate_riders(db, restaurant.lat, restaurant.lng, limit=8)
-    chosen = next(
-        ((r, d) for r, d in candidates if str(r.id) not in excluded_rider_ids),
-        None,
-    )
-    if chosen is None:
-        return None
+        restaurant = (
+            await db.execute(select(Restaurant).where(Restaurant.id == order.restaurant_id))
+        ).scalar_one_or_none()
+        if restaurant is None or restaurant.lat is None or restaurant.lng is None:
+            return None
 
-    rider, distance_km = chosen
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(seconds=ttl_seconds)
+        existing_offers = list(
+            (
+                await db.execute(
+                    select(DeliveryOffer).where(DeliveryOffer.order_id == order.id)
+                )
+            ).scalars().all()
+        )
+        excluded_rider_ids = {
+            str(o.rider_id)
+            for o in existing_offers
+            if getattr(o.status, "value", o.status) in {OfferStatus.PENDING.value, OfferStatus.REJECTED.value}
+        }
 
-    offer = DeliveryOffer(
-        order_id=order.id,
-        rider_id=rider.id,
-        status=OfferStatus.PENDING.value,
-        distance_km=round(distance_km, 3),
-        expires_at=expires_at,
-    )
-    db.add(offer)
+        candidates = await find_candidate_riders(db, restaurant.lat, restaurant.lng, limit=8)
+        chosen = next(
+            ((r, d) for r, d in candidates if str(r.id) not in excluded_rider_ids),
+            None,
+        )
+        if chosen is None:
+            return None
 
-    order.status = OrderStatus.DISPATCHING.value
-    await db.commit()
-    await db.refresh(offer)
+        rider, distance_km = chosen
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(seconds=ttl_seconds)
+
+        offer = DeliveryOffer(
+            order_id=order.id,
+            rider_id=rider.id,
+            status=OfferStatus.PENDING.value,
+            distance_km=round(distance_km, 3),
+            expires_at=expires_at,
+        )
+        db.add(offer)
+
+        order.status = OrderStatus.DISPATCHING.value
+        await db.flush()
+        await db.refresh(offer)
 
     redis_client = await get_redis()
     await redis_client.set(f"tomato:offer:ttl:{offer.id}", "1", ex=ttl_seconds)
@@ -165,7 +178,8 @@ async def accept_delivery_offer(
             return {"ok": False, "reason": "offer_not_found"}
         if str(offer.rider_id) != str(rider_id):
             return {"ok": False, "reason": "wrong_rider"}
-        if str(offer.status) != OfferStatus.PENDING.value:
+        offer_status = getattr(offer.status, "value", offer.status)
+        if str(offer_status).lower() != OfferStatus.PENDING.value:
             return {"ok": False, "reason": "offer_not_pending"}
         if offer.expires_at <= now:
             offer.status = OfferStatus.EXPIRED.value

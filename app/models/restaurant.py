@@ -27,6 +27,14 @@ class Restaurant(Base):
 
     is_active: Mapped[bool] = mapped_column(default=True)
 
+    @property
+    def owner_id(self) -> int:
+        return self.user_id
+
+    @owner_id.setter
+    def owner_id(self, value: int) -> None:
+        self.user_id = value
+
     user = relationship(
         "User",
         back_populates="restaurant"

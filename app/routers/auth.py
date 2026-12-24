@@ -54,6 +54,12 @@ async def register(
     payload: RegisterRequest,
     db: AsyncSession = Depends(get_db),
 ) -> User:
+    if payload.role == UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator accounts must be provisioned by an existing administrator",
+        )
+
     email = payload.email.lower().strip()
     stmt = select(User).where(User.email == email)
     existing = (await db.execute(stmt)).scalar_one_or_none()

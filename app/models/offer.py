@@ -3,6 +3,7 @@ import enum
 from sqlalchemy import (
     ForeignKey,
     Enum,
+    Float,
     DateTime,
     func
 )
@@ -13,11 +14,11 @@ from app.core.database import Base
 
 
 class OfferStatus(str, enum.Enum):
-
-    PENDING = "PENDING"
-    ACCEPTED = "ACCEPTED"
-    REJECTED = "REJECTED"
-    EXPIRED = "EXPIRED"
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
 
 
 class DeliveryOffer(Base):
@@ -37,8 +38,13 @@ class DeliveryOffer(Base):
     )
 
     status: Mapped[OfferStatus] = mapped_column(
-        Enum(OfferStatus),
+        Enum(OfferStatus, values_callable=lambda statuses: [status.value for status in statuses]),
         default=OfferStatus.PENDING
+    )
+    distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    responded_at: Mapped[DateTime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     created_at: Mapped[DateTime] = mapped_column(

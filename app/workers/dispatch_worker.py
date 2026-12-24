@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import signal
 
 from app.core.database import AsyncSessionLocal
@@ -12,6 +13,7 @@ from app.services.dispatch import (
 )
 
 STOP_EVENT = asyncio.Event()
+logger = logging.getLogger(__name__)
 
 
 def _handle_stop(*_: object) -> None:
@@ -28,8 +30,8 @@ async def process_dispatch_job(raw_job: str) -> None:
     if not order_id:
         return
 
-    acquired = await acquire_order_dispatch_lock(str(order_id))
-    if not acquired:
+    lock_token = await acquire_order_dispatch_lock(str(order_id))
+    if lock_token is None:
         return
 
     try:
@@ -41,7 +43,7 @@ async def process_dispatch_job(raw_job: str) -> None:
                 redis_client = await get_redis()
                 await redis_client.lpush(DISPATCH_QUEUE_KEY, json.dumps({"order_id": str(order_id)}))
     finally:
-        await release_order_dispatch_lock(str(order_id))
+        await release_order_dispatch_lock(str(order_id), lock_token)
 
 
 async def ttl_sweeper_loop(interval_seconds: float = 3.0) -> None:
@@ -49,8 +51,8 @@ async def ttl_sweeper_loop(interval_seconds: float = 3.0) -> None:
         try:
             async with AsyncSessionLocal() as db:
                 await expire_stale_offers_and_requeue(db)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.exception("Dispatch offer sweep failed: %s", exc)
         await asyncio.sleep(interval_seconds)
 
 

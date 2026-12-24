@@ -26,7 +26,8 @@ router = APIRouter(prefix="/tracking", tags=["tracking"])
 
 
 async def _authorize_order_view(db: AsyncSession, order: Order, user: User) -> None:
-    role = str(getattr(user, "role", "")).lower()
+    role_value = getattr(user, "role", "")
+    role = str(getattr(role_value, "value", role_value)).strip().lower()
     if role == "admin" or order.customer_id == user.id:
         return
     if role == "rider":
@@ -88,7 +89,7 @@ async def _build_snapshot(db: AsyncSession, order: Order) -> dict:
 
 @router.get("/orders/{order_id}/snapshot")
 async def get_tracking_snapshot(
-    order_id: UUID,
+    order_id: UUID | int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
@@ -101,7 +102,7 @@ async def get_tracking_snapshot(
 
 @router.get("/orders/{order_id}/stream")
 async def stream_order_sse(
-    order_id: UUID,
+    order_id: UUID | int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
@@ -140,10 +141,14 @@ async def stream_order_sse(
 @router.websocket("/ws/orders/{order_id}")
 async def websocket_order_tracking(
     websocket: WebSocket,
-    order_id: UUID,
+    order_id: UUID | int,
     token: str = Query(...),
 ) -> None:
-    payload = decode_access_token(token)
+    try:
+        payload = decode_access_token(token)
+    except HTTPException:
+        await websocket.close(code=4001)
+        return
     sub = payload.get("sub")
     if not sub:
         await websocket.close(code=4001)
@@ -151,13 +156,19 @@ async def websocket_order_tracking(
 
     async with AsyncSessionLocal() as db:
         try:
-            user_id = UUID(sub)
-        except ValueError:
-            user_id = sub
+            user_id: UUID | int = int(sub)
+        except (TypeError, ValueError):
+            try:
+                user_id = UUID(sub)
+            except (TypeError, ValueError):
+                user_id = sub
         user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
         order = (await db.execute(select(Order).where(Order.id == order_id))).scalar_one_or_none()
         if user is None or order is None:
             await websocket.close(code=4004)
+            return
+        if getattr(user, "is_active", True) is False:
+            await websocket.close(code=4003)
             return
         try:
             await _authorize_order_view(db, order, user)

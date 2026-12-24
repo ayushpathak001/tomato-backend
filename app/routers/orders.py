@@ -30,8 +30,12 @@ ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
 
 
 def _parse_order_status(raw: str) -> OrderStatus:
+    value = getattr(raw, "value", raw)
+    value = str(value).strip().lower()
+    if "." in value:
+        value = value.rsplit(".", 1)[-1]
     try:
-        return OrderStatus(str(raw).lower())
+        return OrderStatus(value)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -48,7 +52,8 @@ async def _get_order_or_404(db: AsyncSession, order_id: UUID | int) -> Order:
 
 
 async def _assert_order_access(db: AsyncSession, order: Order, user: User) -> None:
-    role = str(getattr(user, "role", "")).lower()
+    role_value = getattr(user, "role", "")
+    role = str(getattr(role_value, "value", role_value)).strip().lower()
     if role == "admin":
         return
     if order.customer_id == user.id:
@@ -71,7 +76,7 @@ async def create_order(
     payload: OrderCreate,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("customer", "admin")),
 ) -> Order:
     key = idempotency_key or payload.idempotency_key
     if key and hasattr(Order, "idempotency_key"):
@@ -111,7 +116,7 @@ async def create_order(
 
 @router.get("/{order_id}", response_model=OrderResponse)
 async def get_order(
-    order_id: UUID,
+    order_id: UUID | int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Order:
@@ -122,7 +127,7 @@ async def get_order(
 
 @router.post("/{order_id}/ready", response_model=OrderResponse)
 async def mark_order_ready_for_dispatch(
-    order_id: UUID,
+    order_id: UUID | int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_roles("restaurant", "admin")),
 ) -> Order:
@@ -168,7 +173,7 @@ async def mark_order_ready_for_dispatch(
 
 @router.patch("/{order_id}/status", response_model=OrderResponse)
 async def update_order_status(
-    order_id: UUID,
+    order_id: UUID | int,
     payload: OrderStatusUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
