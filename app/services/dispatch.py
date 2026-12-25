@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from math import asin, cos, radians, sin, sqrt
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,7 +100,7 @@ async def find_candidate_riders(
 
 async def create_next_delivery_offer(
     db: AsyncSession,
-    order_id: UUID | str,
+    order_id: int,
     ttl_seconds: int = DEFAULT_OFFER_TTL_SECONDS,
 ) -> DeliveryOffer | None:
     async with db.begin():
@@ -166,8 +166,8 @@ async def create_next_delivery_offer(
 
 async def accept_delivery_offer(
     db: AsyncSession,
-    offer_id: UUID | str,
-    rider_id: UUID | str,
+    offer_id: int,
+    rider_id: int,
 ) -> dict[str, Any]:
     """Atomic assignment: prevents double assignment & enforces rider capacity."""
     now = datetime.now(timezone.utc)
@@ -253,8 +253,8 @@ async def accept_delivery_offer(
 
 async def reject_delivery_offer(
     db: AsyncSession,
-    offer_id: UUID | str,
-    rider_id: UUID | str,
+    offer_id: int,
+    rider_id: int,
     reason: str | None = None,
 ) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
@@ -299,11 +299,11 @@ async def expire_stale_offers_and_requeue(db: AsyncSession, batch_size: int = 50
     if not expired_offers:
         return 0
 
-    requeued_orders: set[str] = set()
+    requeued_orders: set[int] = set()
     for offer in expired_offers:
         offer.status = OfferStatus.EXPIRED.value
         offer.responded_at = now
-        requeued_orders.add(str(offer.order_id))
+        requeued_orders.add(offer.order_id)
 
     await db.commit()
 

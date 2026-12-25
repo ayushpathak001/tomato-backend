@@ -208,6 +208,7 @@ async def test_session_factory(
             id=int(payload["sub"]),
             role=payload["role"],
             is_active=True,
+            email=f"user-{payload['sub']}@example.com",
         )
 
     original_overrides = app.dependency_overrides.copy()

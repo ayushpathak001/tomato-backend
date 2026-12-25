@@ -1,4 +1,5 @@
 import enum
+from datetime import datetime
 
 from sqlalchemy import (
     ForeignKey,
@@ -39,20 +40,21 @@ class DeliveryOffer(Base):
 
     status: Mapped[OfferStatus] = mapped_column(
         Enum(OfferStatus, values_callable=lambda statuses: [status.value for status in statuses]),
-        default=OfferStatus.PENDING
+        default=OfferStatus.PENDING,
+        server_default=OfferStatus.PENDING.value,
     )
     distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
-    responded_at: Mapped[DateTime | None] = mapped_column(
+    responded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
 
-    created_at: Mapped[DateTime] = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now()
     )
 
-    expires_at: Mapped[DateTime] = mapped_column(
+    expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False
     )

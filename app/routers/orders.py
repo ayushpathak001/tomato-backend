@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
 import logging
 from typing import Any
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from redis.exceptions import RedisError
@@ -83,22 +82,31 @@ def _parse_order_status(raw: object) -> OrderStatus:
         ) from exc
 
 
-def _parse_order_id(order_id: str) -> UUID | int:
+def _parse_order_id(order_id: str) -> int:
     try:
-        return UUID(order_id)
-    except ValueError:
-        pass
-    try:
-        return int(order_id)
+        parsed_id = int(order_id)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid order ID format",
         ) from exc
+    if parsed_id <= 0 or parsed_id > 2_147_483_647:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Order ID must be a valid positive integer",
+        )
+    return parsed_id
 
 
-async def _get_order_or_404(db: AsyncSession, order_id: UUID | int) -> Order:
+async def _get_order_or_404(
+    db: AsyncSession,
+    order_id: int,
+    *,
+    for_update: bool = False,
+) -> Order:
     stmt = select(Order).where(Order.id == order_id)
+    if for_update:
+        stmt = stmt.with_for_update()
     order = (await db.execute(stmt)).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
@@ -225,7 +233,7 @@ async def mark_order_ready_for_dispatch(
     current_user: User = Depends(require_roles("restaurant", "admin")),
 ) -> Order:
     parsed_id = _parse_order_id(order_id)
-    order = await _get_order_or_404(db, parsed_id)
+    order = await _get_order_or_404(db, parsed_id, for_update=True)
     await _assert_order_access(db, order, current_user)
 
     current_status = _parse_order_status(order.status)
@@ -247,6 +255,13 @@ async def mark_order_ready_for_dispatch(
     try:
         await db.commit()
         await db.refresh(order)
+    except IntegrityError as exc:
+        await db.rollback()
+        logger.warning("Integrity conflict marking order=%s ready: %s", order.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order update conflicts with the current state",
+        ) from exc
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.exception("Failed marking order=%s ready", order.id)
@@ -267,7 +282,7 @@ async def update_order_status(
     current_user: User = Depends(get_current_user),
 ) -> Order:
     parsed_id = _parse_order_id(order_id)
-    order = await _get_order_or_404(db, parsed_id)
+    order = await _get_order_or_404(db, parsed_id, for_update=True)
     await _assert_order_access(db, order, current_user)
 
     current_status = _parse_order_status(order.status)
@@ -291,6 +306,13 @@ async def update_order_status(
     try:
         await db.commit()
         await db.refresh(order)
+    except IntegrityError as exc:
+        await db.rollback()
+        logger.warning("Integrity conflict updating order=%s: %s", order.id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order update conflicts with the current state",
+        ) from exc
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.exception("Failed updating status for order=%s", order.id)

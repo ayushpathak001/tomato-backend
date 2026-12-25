@@ -1,7 +1,5 @@
 from datetime import datetime
 from enum import Enum
-from uuid import UUID
-
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -26,7 +24,7 @@ class RiderLocationPing(BaseModel):
 
 
 class RiderPingAck(BaseModel):
-    rider_id: UUID | int
+    rider_id: int
     accepted: bool = True
     stored_in_redis: bool = True
     active_orders: int = Field(ge=0)
@@ -36,8 +34,8 @@ class RiderPingAck(BaseModel):
 class RiderResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: UUID | int
-    user_id: UUID | int
+    id: int
+    user_id: int
     status: RiderStatus = RiderStatus.OFFLINE
     is_online: bool = False
     active_orders: int = Field(default=0, ge=0)

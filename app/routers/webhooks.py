@@ -4,13 +4,12 @@ import hmac
 import json
 import logging
 from typing import Any
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -52,25 +51,33 @@ def _verify_hmac_signature(raw_body: bytes, signature_header: str | None, secret
     return hmac.compare_digest(provided.lower(), expected.lower())
 
 
-def _parse_order_id(raw_id: str) -> UUID | int:
+def _parse_order_id(raw_id: str) -> int:
     try:
-        return UUID(raw_id)
-    except ValueError:
-        pass
-    try:
-        return int(raw_id)
+        order_id = int(raw_id)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid order_id in webhook payload",
         ) from exc
+    if order_id <= 0 or order_id > 2_147_483_647:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="order_id must be a valid positive integer",
+        )
+    return order_id
 
 
 def _normalize_status(raw: object) -> OrderStatus:
     value = str(getattr(raw, "value", raw)).strip().lower()
     if "." in value:
         value = value.rsplit(".", 1)[-1]
-    return OrderStatus(value)
+    try:
+        return OrderStatus(value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order has an unsupported payment status",
+        ) from exc
 
 
 @router.post("/payments", status_code=status.HTTP_200_OK)
@@ -100,11 +107,27 @@ async def payment_webhook(
     try:
         body_json = json.loads(raw_body.decode("utf-8"))
         payload = PaymentWebhookPayload.model_validate(body_json)
-    except Exception as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid payment webhook payload",
         ) from exc
+
+    parsed_order_id = _parse_order_id(payload.order_id)
+    event_type = payload.event_type.strip().lower()
+    if event_type not in {
+        "payment.succeeded",
+        "payment.captured",
+        "captured",
+        "payment.failed",
+        "failed",
+        "refund.processed",
+        "refund.succeeded",
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Unsupported payment event type",
+        )
 
     dedup_key = f"tomato:webhook:payment:{idempotency_key or payload.event_id}"
 
@@ -121,8 +144,6 @@ async def payment_webhook(
     if not claimed:
         return {"status": "duplicate_ignored", "event_id": payload.event_id}
 
-    parsed_order_id = _parse_order_id(payload.order_id)
-    event_type = payload.event_type.strip().lower()
     enqueued_dispatch = False
 
     try:
@@ -134,10 +155,6 @@ async def payment_webhook(
 
         if order is None:
             await db.rollback()
-            try:
-                await redis.delete(dedup_key)
-            except RedisError:
-                pass
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Order not found for payment event",
@@ -195,13 +212,29 @@ async def payment_webhook(
             logger.warning("Failed marking webhook key processed event=%s: %s", payload.event_id, exc)
 
     except HTTPException:
+        await db.rollback()
+        try:
+            await redis.delete(dedup_key)
+        except RedisError as exc:
+            logger.warning("Failed releasing webhook key event=%s: %s", payload.event_id, exc)
         raise
+    except IntegrityError as exc:
+        await db.rollback()
+        try:
+            await redis.delete(dedup_key)
+        except RedisError as cleanup_exc:
+            logger.warning("Failed releasing webhook key event=%s: %s", payload.event_id, cleanup_exc)
+        logger.warning("Integrity conflict processing payment event=%s: %s", payload.event_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Payment event conflicts with the current order state",
+        ) from exc
     except SQLAlchemyError as exc:
         await db.rollback()
         try:
             await redis.delete(dedup_key)
-        except RedisError:
-            pass
+        except RedisError as cleanup_exc:
+            logger.warning("Failed releasing webhook key event=%s: %s", payload.event_id, cleanup_exc)
         logger.exception("DB error processing payment webhook event=%s", payload.event_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

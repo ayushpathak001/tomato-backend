@@ -42,6 +42,12 @@ After configuring `.env` and starting PostgreSQL/Redis with `docker compose up -
 run `python -m app.init_db` to create or upgrade the database schema. Restart the API
 and dispatch worker after applying schema changes.
 
+The initializer adds application-owned columns idempotently, converts string-backed
+enum columns only when every stored value matches the model, and checks mapped columns,
+enum types, and integer ID types. It stops with an actionable error rather than
+attempting a destructive conversion if an existing database uses incompatible UUID
+key columns; migrate that data explicitly before starting the service.
+
 ---
 
 ## 📂 Project Structure
@@ -101,7 +107,7 @@ Quick operational reference for running, testing, and verifying every file in `t
 | `.env.example` | `copy .env.example .env` | Creates local config; set `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`. |
 | `app/init_db.py` | `python -m app.init_db` | Creates/upgrades tables; re-run after ORM changes, then restart API and worker. |
 | `app/test_db.py` | `python -m pytest -v app/test_db.py` | Smoke-tests PostgreSQL connectivity before running API/concurrency tests. |
-| `app/main.py` | `python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000` | Starts FastAPI, wires routers (`auth`, `orders`, `offers`, `riders`, `tracking`, `webhooks`), exposes `/docs`. |
+| `app/main.py` | `python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000` | Starts FastAPI, wires `/auth`, `/orders`, `/restaurants`, `/riders`, `/riders/offers`, `/tracking`, and `/webhooks`, plus `/` and `/health`; exposes `/docs`. |
 | `app/workers/dispatch_worker.py` | `python -m app.workers.dispatch_worker` | Consumes Redis dispatch queue, respects offer rejection cooldowns, runs periodic stuck-order sweep. |
 | `simulator/ping_simulator.py` | `python -m simulator.ping_simulator` | Simulates multi-rider 5s GPS pings and test orders to exercise Redis Geo, ETA, and SSE/WebSockets. |
 | `tests/conftest.py` | *(auto-loaded by pytest)* | Supplies `FakeRedis`, JWT auth headers, ID fixtures, and dependency overrides; never run directly. |

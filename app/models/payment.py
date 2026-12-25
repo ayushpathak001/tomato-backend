@@ -1,3 +1,6 @@
+import enum
+from datetime import datetime
+
 from sqlalchemy import (
     ForeignKey,
     String,
@@ -10,8 +13,6 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-
-import enum
 
 
 class PaymentStatus(str, enum.Enum):
@@ -40,7 +41,8 @@ class Payment(Base):
 
     status: Mapped[PaymentStatus] = mapped_column(
         Enum(PaymentStatus),
-        default=PaymentStatus.PENDING
+        default=PaymentStatus.PENDING,
+        server_default=PaymentStatus.PENDING.value,
     )
 
     provider_event_id: Mapped[str | None] = mapped_column(
@@ -49,7 +51,7 @@ class Payment(Base):
         nullable=True
     )
 
-    created_at: Mapped[DateTime] = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now()
     )

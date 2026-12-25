@@ -1,13 +1,12 @@
 from datetime import datetime, timezone
 import logging
 from typing import Any
-from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from redis.exceptions import RedisError
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -42,18 +41,20 @@ class OfferDecisionResponse(BaseModel):
     requeued: bool = False
 
 
-def _parse_id(raw_id: str, label: str) -> UUID | int:
+def _parse_id(raw_id: str, label: str) -> int:
     try:
-        return UUID(raw_id)
-    except ValueError:
-        pass
-    try:
-        return int(raw_id)
+        parsed_id = int(raw_id)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Invalid {label} ID format",
         ) from exc
+    if parsed_id <= 0 or parsed_id > 2_147_483_647:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"{label.capitalize()} ID must be a valid positive integer",
+        )
+    return parsed_id
 
 
 async def _get_rider_for_update(db: AsyncSession, user_id: Any) -> Rider:
@@ -142,6 +143,13 @@ async def accept_offer(
     except HTTPException:
         await db.rollback()
         raise
+    except IntegrityError as exc:
+        await db.rollback()
+        logger.warning("Integrity conflict accepting offer for order=%s: %s", order_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Offer is no longer available",
+        ) from exc
     except SQLAlchemyError as exc:
         await db.rollback()
         logger.exception("Failed accepting offer for order=%s user=%s", order_id, current_user.id)

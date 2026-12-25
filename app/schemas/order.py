@@ -1,7 +1,5 @@
 from datetime import datetime
 from enum import Enum
-from uuid import UUID
-
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -33,7 +31,7 @@ class OrderItemInput(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    restaurant_id: UUID | int
+    restaurant_id: int = Field(gt=0, le=2_147_483_647)
     items: list[OrderItemInput] = Field(min_length=1)
     dropoff: GeoPoint
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
@@ -47,10 +45,10 @@ class OrderStatusUpdate(BaseModel):
 class OrderResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: UUID | int
-    customer_id: UUID | int
-    restaurant_id: UUID | int
-    rider_id: UUID | int | None = None
+    id: int
+    customer_id: int
+    restaurant_id: int
+    rider_id: int | None = None
     status: OrderStatus
     total_cents: int = Field(ge=0)
     dropoff_lat: float
@@ -61,9 +59,9 @@ class OrderResponse(BaseModel):
 
 class OrderTrackingEvent(BaseModel):
     """Payload pushed over SSE or WebSocket to customers."""
-    order_id: UUID | int
+    order_id: int
     status: OrderStatus
-    rider_id: UUID | int | None = None
+    rider_id: int | None = None
     rider_location: GeoPoint | None = None
     distance_km: float | None = Field(default=None, ge=0.0)
     eta_seconds: int | None = Field(default=None, ge=0)

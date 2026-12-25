@@ -5,6 +5,7 @@ import json
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.security import create_access_token
 from app.main import app
 from app.models.order import Order, OrderStatus
 from app.models.rider import Rider
@@ -137,3 +138,128 @@ async def test_invalid_order_transition_returns_409(
             headers=auth_headers_restaurant,
         )
     assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_uuid_ids_are_rejected_for_integer_routes(
+    auth_headers_rider_a: dict[str, str],
+    auth_headers_restaurant: dict[str, str],
+) -> None:
+    uuid_id = "123e4567-e89b-12d3-a456-426614174000"
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        order = await client.get(
+            f"/orders/{uuid_id}",
+            headers=auth_headers_restaurant,
+        )
+        offer = await client.post(
+            f"/riders/offers/{uuid_id}/accept",
+            headers=auth_headers_rider_a,
+        )
+        tracking = await client.get(
+            f"/tracking/orders/{uuid_id}/snapshot",
+            headers=auth_headers_restaurant,
+        )
+        out_of_range = await client.get(
+            "/orders/2147483648",
+            headers=auth_headers_restaurant,
+        )
+
+    assert order.status_code == 422
+    assert offer.status_code == 422
+    assert tracking.status_code == 422
+    assert out_of_range.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_static_profile_and_health_routes_are_available(
+    auth_headers_rider_a: dict[str, str],
+    auth_headers_restaurant: dict[str, str],
+) -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        health = await client.get("/health")
+        rider = await client.get("/riders/me", headers=auth_headers_rider_a)
+        restaurant = await client.get("/restaurants/me", headers=auth_headers_restaurant)
+
+    assert health.status_code == 200
+    assert rider.status_code == 200
+    assert restaurant.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_create_order_returns_integer_ids_and_model_properties() -> None:
+    headers = {
+        "Authorization": "Bearer "
+        + create_access_token(subject=4, role="customer", expires_minutes=60)
+    }
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        auth = await client.get("/auth/me", headers=headers)
+        order = await client.post(
+            "/orders",
+            headers=headers,
+            json={
+                "restaurant_id": 21,
+                "items": [
+                    {
+                        "item_id": "meal-1",
+                        "name": "Meal",
+                        "quantity": 2,
+                        "unit_price_cents": 12500,
+                    }
+                ],
+                "dropoff": {"lat": 12.9716, "lng": 77.5946},
+            },
+        )
+
+    assert auth.status_code == 200
+    assert order.status_code == 201
+    assert order.json()["id"] > 0
+    assert order.json()["customer_id"] == 4
+    assert order.json()["total_cents"] == 25000
+
+
+@pytest.mark.asyncio
+async def test_tracking_snapshot_works_for_authorized_restaurant(
+    auth_headers_restaurant: dict[str, str],
+    ready_order_id: str,
+) -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            f"/tracking/orders/{ready_order_id}/snapshot",
+            headers=auth_headers_restaurant,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["order_id"] == ready_order_id
+
+
+@pytest.mark.asyncio
+async def test_invalid_webhook_order_id_does_not_claim_idempotency_key(
+    fake_redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "test-webhook-secret"
+    monkeypatch.setattr("app.routers.webhooks._get_webhook_secret", lambda: secret)
+    payload = {
+        "event_id": "evt_invalid_id",
+        "event_type": "payment.succeeded",
+        "order_id": "123e4567-e89b-12d3-a456-426614174000",
+    }
+    raw_body = json.dumps(payload).encode("utf-8")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/webhooks/payments",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-256": _sign_hmac(secret, raw_body),
+            },
+        )
+
+    assert response.status_code == 422
+    assert not any(key.startswith("tomato:webhook:payment:") for key in fake_redis._store)

@@ -1,7 +1,7 @@
 import enum
+from datetime import datetime
 
 from sqlalchemy import (
-    Boolean,
     DateTime,
     ForeignKey,
     String,
@@ -56,6 +56,7 @@ class Order(Base):
     status: Mapped[OrderStatus] = mapped_column(
         Enum(OrderStatus, values_callable=lambda statuses: [status.value for status in statuses]),
         default=OrderStatus.CREATED,
+        server_default=OrderStatus.CREATED.value,
         nullable=False
     )
 
@@ -71,12 +72,12 @@ class Order(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
     items_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
-    created_at: Mapped[DateTime] = mapped_column(
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
     )
-    updated_at: Mapped[DateTime] = mapped_column(
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
