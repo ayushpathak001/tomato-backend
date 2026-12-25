@@ -1,12 +1,15 @@
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.redis import close_redis
+from app.core.database import get_db
+from app.core.redis import close_redis, get_redis
 from app.routers import auth, offers, orders, restaurants, riders, tracking, webhooks
 
 logger = logging.getLogger(__name__)
@@ -79,9 +82,25 @@ async def root():
 
 
 @app.get("/health")
-async def health():
-    return {
-        "status": "healthy"
-    }
+async def health(db: AsyncSession = Depends(get_db), redis=Depends(get_redis)):
+    try:
+        await db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.error("Health check database query failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable",
+        ) from exc
+
+    try:
+        await redis.ping()
+    except RedisError as exc:
+        logger.error("Health check Redis ping failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Redis unavailable",
+        ) from exc
+
+    return {"status": "healthy", "database": "ok", "redis": "ok"}
 
 

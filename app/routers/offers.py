@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.redis import enqueue_dispatch_job, get_redis
 from app.core.security import require_roles
+from app.models.offer import DeliveryOffer, OfferStatus
 from app.models.order import Order
 from app.models.rider import Rider
 from app.models.user import User
@@ -180,20 +181,54 @@ async def reject_offer(
 ) -> OfferDecisionResponse:
     parsed_order_id = _parse_id(order_id, "order")
 
-    rider = (
-        await db.execute(select(Rider).where(Rider.user_id == current_user.id))
-    ).scalar_one_or_none()
-    if rider is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Rider profile not found",
-        )
+    try:
+        rider = await _get_rider_for_update(db, current_user.id)
+        order = (
+            await db.execute(
+                select(Order).where(Order.id == parsed_order_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if order is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+        if (
+            order.rider_id is not None
+            or _order_status_value(order.status).lower() not in DISPATCHABLE_STATUSES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Offer is no longer available",
+            )
 
-    order = (
-        await db.execute(select(Order).where(Order.id == parsed_order_id))
-    ).scalar_one_or_none()
-    if order is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+        offer = (
+            await db.execute(
+                select(DeliveryOffer)
+                .where(
+                    DeliveryOffer.order_id == order.id,
+                    DeliveryOffer.rider_id == rider.id,
+                    DeliveryOffer.status == OfferStatus.PENDING.value,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if offer is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Offer is no longer available",
+            )
+        offer.status = OfferStatus.REJECTED.value
+        offer.responded_at = datetime.now(timezone.utc)
+        order.status = OrderStatus.READY_FOR_DISPATCH.value
+        await db.commit()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.exception("Failed rejecting offer for order=%s user=%s", order_id, current_user.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while rejecting offer",
+        ) from exc
 
     # Cooldown so dispatch doesn't immediately re-offer this same order to this rider
     try:
@@ -203,7 +238,7 @@ async def reject_offer(
         logger.warning("Failed recording offer rejection in Redis for order=%s: %s", order.id, exc)
 
     requeued = False
-    if order.rider_id is None and str(order.status).lower() in DISPATCHABLE_STATUSES:
+    if order.rider_id is None and _order_status_value(order.status).lower() in DISPATCHABLE_STATUSES:
         try:
             await enqueue_dispatch_job(
                 {

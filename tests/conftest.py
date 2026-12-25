@@ -37,6 +37,9 @@ class FakeRedis:
                 deleted += 1
         return deleted
 
+    async def ping(self) -> bool:
+        return True
+
 
 def _bearer(user_id: Any, role: str) -> dict[str, str]:
     token = create_access_token(subject=user_id, role=role, expires_minutes=60)

@@ -42,6 +42,68 @@ After configuring `.env` and starting PostgreSQL/Redis with `docker compose up -
 run `python -m app.init_db` to create or upgrade the database schema. Restart the API
 and dispatch worker after applying schema changes.
 
+### Environment
+
+Copy `.env.example` to `.env` in the repository root, then replace the placeholder
+secrets:
+
+```dotenv
+DATABASE_URL=postgresql+asyncpg://tomato_user:tomato_password@localhost:5432/tomato_db
+REDIS_URL=redis://localhost:6379/0
+JWT_SECRET=replace-with-at-least-32-random-characters
+JWT_ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=1440
+WEBHOOK_SECRET=replace-with-a-long-random-webhook-secret
+ENABLE_EVAL_ACTORS=true
+```
+
+`DATABASE_URL` and `JWT_SECRET` are required to start the API. `WEBHOOK_SECRET` is
+required to process payment webhooks; `REDIS_URL`, `JWT_ALGORITHM`,
+`ACCESS_TOKEN_EXPIRE_MINUTES`, and `ENABLE_EVAL_ACTORS` have defaults. `JWT_SECRET`
+must contain at least 32 characters. Keep real secrets out of source control.
+
+### Run API, worker, and smoke test
+
+In PowerShell, start dependencies and initialize the schema:
+
+```powershell
+docker compose up -d
+python -m app.init_db
+```
+
+Run the API and dispatch worker in separate terminals from the repository root:
+
+```powershell
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+python -m app.workers.dispatch_worker
+```
+
+The payment webhook accepts `event_id` (3-255 character string), `event_type`
+(string), and `order_id` (a positive 32-bit integer encoded as a string). `order_id`
+must identify an existing order. Supported `event_type` values are
+`payment.succeeded`, `payment.captured`, `captured`, `payment.failed`, `failed`,
+`refund.processed`, and `refund.succeeded`. Optional fields are `provider` (string,
+defaults to `default`), `amount_cents` (integer), `currency` (defaults to `INR`), and
+`provider_payment_id` (string); there is no `status` payload field. Sign the exact
+UTF-8 request-body bytes with HMAC-SHA256 using `WEBHOOK_SECRET`; send the lowercase
+hex digest in `X-Signature-256` (optionally prefixed with `sha256=`). Send
+`Idempotency-Key` for request retries. PostgreSQL persists the unique
+`(provider, event_id)` independently of Redis so replay protection survives Redis
+restarts.
+
+Set `TEST_ORDER_ID` to an existing order. For the authenticated tracking check, set
+`TRACKING_TOKEN`, or let the script fall back to `RIDER_TOKEN` or
+`RESTAURANT_TOKEN`. Then run:
+
+```powershell
+python scripts/round2_smoke_test.py
+```
+
+The smoke test checks service health, signs and replays the same webhook request,
+compares persisted event/payment rows and dispatch queue jobs across the replay,
+and verifies unauthenticated tracking rejection and the authenticated snapshot when
+a token is provided.
+
 The initializer adds application-owned columns idempotently, converts string-backed
 enum columns only when every stored value matches the model, and checks mapped columns,
 enum types, and integer ID types. It stops with an actionable error rather than
@@ -82,7 +144,7 @@ tomato-backend/
 │   ├── conftest.py                    # Async pytest fixtures, FakeRedis & auth token helpers
 │   └── test_concurrency_and_webhooks.py # Race, capacity, HMAC/idempotency & transition tests
 ├── docker-compose.yml                 # PostgreSQL 17 & Redis 7 services
-├── .env.example                       # Environment variable template
+├── .env.example                    # Environment variable template
 └── requirements.txt                   # Python dependencies
 
 
@@ -104,7 +166,7 @@ Quick operational reference for running, testing, and verifying every file in `t
 | File / Module | Command | Purpose & Key Notes |
 | :--- | :--- | :--- |
 | `docker-compose.yml` | `docker compose up -d` | Starts PostgreSQL 17 and Redis 7 in the background. |
-| `.env.example` | `copy .env.example .env` | Creates local config; set `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`. |
+| `.env.example` | `Copy-Item .env.example .env` | Template for database, Redis, JWT, and payment webhook signing. |
 | `app/init_db.py` | `python -m app.init_db` | Creates/upgrades tables; re-run after ORM changes, then restart API and worker. |
 | `app/test_db.py` | `python -m pytest -v app/test_db.py` | Smoke-tests PostgreSQL connectivity before running API/concurrency tests. |
 | `app/main.py` | `python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000` | Starts FastAPI, wires `/auth`, `/orders`, `/restaurants`, `/riders`, `/riders/offers`, `/tracking`, and `/webhooks`, plus `/` and `/health`; exposes `/docs`. |

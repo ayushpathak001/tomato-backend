@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -16,6 +17,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.redis import enqueue_dispatch_job, get_redis
 from app.models.order import Order
+from app.models.payment import Payment, PaymentStatus, PaymentWebhookEvent
 from app.schemas.order import OrderStatus
 
 logger = logging.getLogger(__name__)
@@ -25,9 +27,10 @@ IDEMPOTENCY_TTL_SECONDS = 60 * 60 * 24  # 24 hours
 
 
 class PaymentWebhookPayload(BaseModel):
-    event_id: str = Field(..., min_length=3)
+    event_id: str = Field(..., min_length=3, max_length=255)
     event_type: str = Field(..., min_length=3)
     order_id: str
+    provider: str = Field(default="default", min_length=1, max_length=100)
     amount_cents: int | None = None
     currency: str = "INR"
     provider_payment_id: str | None = None
@@ -80,7 +83,20 @@ def _normalize_status(raw: object) -> OrderStatus:
         ) from exc
 
 
-@router.post("/payments", status_code=status.HTTP_200_OK)
+@router.post(
+    "/payments",
+    status_code=status.HTTP_200_OK,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": PaymentWebhookPayload.model_json_schema(),
+                }
+            },
+        }
+    },
+)
 async def payment_webhook(
     request: Request,
     x_signature_256: str | None = Header(default=None, alias="X-Signature-256"),
@@ -129,7 +145,10 @@ async def payment_webhook(
             detail="Unsupported payment event type",
         )
 
-    dedup_key = f"tomato:webhook:payment:{idempotency_key or payload.event_id}"
+    dedup_key = (
+        f"tomato:webhook:payment:{payload.provider}:"
+        f"{idempotency_key or payload.event_id}"
+    )
 
     # Atomic idempotency claim so concurrent retries don't double-process
     try:
@@ -160,13 +179,51 @@ async def payment_webhook(
                 detail="Order not found for payment event",
             )
 
+        existing_event = (
+            await db.execute(
+                select(PaymentWebhookEvent).where(
+                    PaymentWebhookEvent.provider == payload.provider,
+                    PaymentWebhookEvent.event_id == payload.event_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_event is not None:
+            await db.rollback()
+            try:
+                await redis.set(dedup_key, "processed", ex=IDEMPOTENCY_TTL_SECONDS)
+            except RedisError as exc:
+                logger.warning("Failed marking webhook key processed event=%s: %s", payload.event_id, exc)
+            return {"status": "duplicate_ignored", "event_id": payload.event_id}
+
+        db.add(
+            PaymentWebhookEvent(
+                provider=payload.provider,
+                event_id=payload.event_id,
+            )
+        )
+        await db.flush()
+
         current_status = _normalize_status(order.status)
 
         if event_type in {"payment.succeeded", "payment.captured", "captured"}:
-            if hasattr(Order, "payment_status"):
-                order.payment_status = "paid"
-            if hasattr(Order, "provider_payment_id") and payload.provider_payment_id:
-                order.provider_payment_id = payload.provider_payment_id
+            payment = (
+                await db.execute(
+                    select(Payment).where(Payment.order_id == order.id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if payment is None:
+                payment = Payment(
+                    order_id=order.id,
+                    amount=(
+                        Decimal(payload.amount_cents) / 100
+                        if payload.amount_cents is not None
+                        else order.total
+                    ),
+                    status=PaymentStatus.SUCCEEDED,
+                )
+                db.add(payment)
+            else:
+                payment.status = PaymentStatus.SUCCEEDED
 
             if current_status == OrderStatus.PENDING_PAYMENT:
                 order.status = OrderStatus.CREATED.value
@@ -192,15 +249,29 @@ async def payment_webhook(
                     logger.error("Failed dispatch enqueue from webhook order=%s: %s", order.id, exc)
 
         elif event_type in {"payment.failed", "failed"}:
-            if hasattr(Order, "payment_status"):
-                order.payment_status = "failed"
+            payment = (
+                await db.execute(
+                    select(Payment).where(Payment.order_id == order.id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if payment is None:
+                payment = Payment(
+                    order_id=order.id,
+                    amount=(
+                        Decimal(payload.amount_cents) / 100
+                        if payload.amount_cents is not None
+                        else order.total
+                    ),
+                    status=PaymentStatus.FAILED,
+                )
+                db.add(payment)
+            else:
+                payment.status = PaymentStatus.FAILED
             if current_status == OrderStatus.PENDING_PAYMENT:
                 order.status = OrderStatus.CANCELLED.value
             await db.commit()
 
         elif event_type in {"refund.processed", "refund.succeeded"}:
-            if hasattr(Order, "payment_status"):
-                order.payment_status = "refunded"
             await db.commit()
 
         else:
@@ -220,6 +291,24 @@ async def payment_webhook(
         raise
     except IntegrityError as exc:
         await db.rollback()
+        duplicate_event = (
+            await db.execute(
+                select(PaymentWebhookEvent).where(
+                    PaymentWebhookEvent.provider == payload.provider,
+                    PaymentWebhookEvent.event_id == payload.event_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if duplicate_event is not None:
+            try:
+                await redis.set(dedup_key, "processed", ex=IDEMPOTENCY_TTL_SECONDS)
+            except RedisError as cleanup_exc:
+                logger.warning(
+                    "Failed marking webhook key processed event=%s: %s",
+                    payload.event_id,
+                    cleanup_exc,
+                )
+            return {"status": "duplicate_ignored", "event_id": payload.event_id}
         try:
             await redis.delete(dedup_key)
         except RedisError as cleanup_exc:

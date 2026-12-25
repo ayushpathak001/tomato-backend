@@ -2,12 +2,19 @@ import asyncio
 import hashlib
 import hmac
 import json
+from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import ASGITransport, AsyncClient
+from redis.exceptions import RedisError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.database import get_db
 from app.core.security import create_access_token
 from app.main import app
+from app.models.offer import DeliveryOffer, OfferStatus
 from app.models.order import Order, OrderStatus
+from app.models.payment import Payment, PaymentWebhookEvent
 from app.models.rider import Rider
 
 
@@ -81,6 +88,8 @@ async def test_rider_capacity_limit_enforced(
 async def test_payment_webhook_hmac_and_idempotency(
     monkeypatch: pytest.MonkeyPatch,
     pending_payment_order_id: str,
+    fake_redis,
+    test_session_factory,
 ) -> None:
     secret = "test-webhook-secret"
     monkeypatch.setattr("app.routers.webhooks._get_webhook_secret", lambda: secret)
@@ -110,7 +119,11 @@ async def test_payment_webhook_hmac_and_idempotency(
         ok_resp = await client.post(
             "/webhooks/payments",
             content=raw_body,
-            headers={"Content-Type": "application/json", "X-Signature-256": sig},
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-256": sig,
+                "Idempotency-Key": "test-payment-1001",
+            },
         )
         assert ok_resp.status_code == 200
         assert ok_resp.json()["status"] == "processed"
@@ -119,11 +132,46 @@ async def test_payment_webhook_hmac_and_idempotency(
         dup_resp = await client.post(
             "/webhooks/payments",
             content=raw_body,
-            headers={"Content-Type": "application/json", "X-Signature-256": sig},
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-256": sig,
+                "Idempotency-Key": "test-payment-1001",
+            },
         )
         assert dup_resp.status_code == 200
         assert dup_resp.json()["status"] == "duplicate_ignored"
 
+        # Durable DB event identity still protects retries after Redis loses its keys.
+        fake_redis._store.clear()
+        restarted_resp = await client.post(
+            "/webhooks/payments",
+            content=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Signature-256": sig,
+                "Idempotency-Key": "test-payment-1001-restarted",
+            },
+        )
+        assert restarted_resp.status_code == 200
+        assert restarted_resp.json()["status"] == "duplicate_ignored"
+
+    async with test_session_factory() as db:
+        events = (
+            await db.execute(
+                select(PaymentWebhookEvent).where(
+                    PaymentWebhookEvent.provider == "default",
+                    PaymentWebhookEvent.event_id == "evt_test_1001",
+                )
+            )
+        ).scalars().all()
+        payments = (
+            await db.execute(
+                select(Payment).where(Payment.order_id == int(pending_payment_order_id))
+            )
+        ).scalars().all()
+        assert len(events) == 1
+        assert len(payments) == 1
+        assert payments[0].status.value == "SUCCEEDED"
 
 @pytest.mark.asyncio
 async def test_invalid_order_transition_returns_409(
@@ -138,6 +186,28 @@ async def test_invalid_order_transition_returns_409(
             headers=auth_headers_restaurant,
         )
     assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_order_access_denied_to_nonowner(
+    auth_headers_rider_a: dict[str, str],
+    auth_headers_restaurant: dict[str, str],
+    ready_order_id: str,
+) -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        ownership_response = await client.get(
+            f"/orders/{ready_order_id}",
+            headers=auth_headers_rider_a,
+        )
+        role_response = await client.patch(
+            f"/orders/{ready_order_id}/status",
+            json={"status": "delivered"},
+            headers=auth_headers_restaurant,
+        )
+
+    assert ownership_response.status_code == 403
+    assert role_response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -183,8 +253,54 @@ async def test_static_profile_and_health_routes_are_available(
         restaurant = await client.get("/restaurants/me", headers=auth_headers_restaurant)
 
     assert health.status_code == 200
+    assert health.json()["database"] == "ok"
+    assert health.json()["redis"] == "ok"
     assert rider.status_code == 200
     assert restaurant.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_health_returns_503_when_either_dependency_is_unavailable(
+    fake_redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        async def unavailable_ping() -> None:
+            raise RedisError("unavailable")
+
+        monkeypatch.setattr(fake_redis, "ping", unavailable_ping)
+        redis_response = await client.get("/health")
+        assert redis_response.status_code == 503
+
+        previous_db_override = app.dependency_overrides[get_db]
+
+        async def unavailable_db():
+            raise SQLAlchemyError("unavailable")
+            yield
+
+        app.dependency_overrides[get_db] = unavailable_db
+        try:
+            database_response = await client.get("/health")
+        finally:
+            app.dependency_overrides[get_db] = previous_db_override
+
+    assert database_response.status_code == 503
+
+
+def test_payment_webhook_openapi_documents_raw_payload_contract() -> None:
+    operation = app.openapi()["paths"]["/webhooks/payments"]["post"]
+    request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
+
+    assert set(request_schema["required"]) >= {"event_id", "event_type", "order_id"}
+    assert request_schema["properties"]["event_id"]["type"] == "string"
+    assert request_schema["properties"]["order_id"]["type"] == "string"
+    amount_schema = request_schema["properties"]["amount_cents"]
+    amount_types = {
+        variant.get("type")
+        for variant in amount_schema.get("anyOf", [amount_schema])
+    }
+    assert "integer" in amount_types
 
 
 @pytest.mark.asyncio
@@ -227,13 +343,70 @@ async def test_tracking_snapshot_works_for_authorized_restaurant(
 ) -> None:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        unauthenticated = await client.get(
+            f"/tracking/orders/{ready_order_id}/snapshot"
+        )
         response = await client.get(
             f"/tracking/orders/{ready_order_id}/snapshot",
             headers=auth_headers_restaurant,
         )
 
+    assert unauthenticated.status_code == 401
     assert response.status_code == 200
     assert response.json()["order_id"] == ready_order_id
+
+
+@pytest.mark.asyncio
+async def test_rejecting_offer_marks_it_and_requeues_for_another_rider(
+    auth_headers_rider_a: dict[str, str],
+    ready_order_id: str,
+    test_session_factory,
+    fake_redis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with test_session_factory() as db:
+        db.add(
+            DeliveryOffer(
+                order_id=int(ready_order_id),
+                rider_id=11,
+                status=OfferStatus.PENDING,
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
+            )
+        )
+        await db.commit()
+
+    queued_jobs: list[dict] = []
+
+    async def record_dispatch(payload: dict) -> None:
+        queued_jobs.append(payload)
+
+    monkeypatch.setattr("app.routers.offers.enqueue_dispatch_job", record_dispatch)
+    fake_redis._store[f"tomato:offer:{ready_order_id}:11"] = "active"
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            f"/riders/offers/{ready_order_id}/reject",
+            headers=auth_headers_rider_a,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["requeued"] is True
+    assert len(queued_jobs) == 1
+    assert f"tomato:offer:{ready_order_id}:11" not in fake_redis._store
+    assert fake_redis._store[f"tomato:offer:rejected:{ready_order_id}:11"] == "1"
+
+    async with test_session_factory() as db:
+        offer = (
+            await db.execute(
+                select(DeliveryOffer).where(
+                    DeliveryOffer.order_id == int(ready_order_id),
+                    DeliveryOffer.rider_id == 11,
+                )
+            )
+        ).scalar_one()
+        assert offer.status == OfferStatus.REJECTED
+        assert offer.responded_at is not None
 
 
 @pytest.mark.asyncio
