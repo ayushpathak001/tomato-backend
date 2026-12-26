@@ -18,6 +18,7 @@ import { CustomerView } from './pages/CustomerView'
 import { OpsDrawer } from './pages/OpsDrawer'
 import { RestaurantView } from './pages/RestaurantView'
 import { RiderView } from './pages/RiderView'
+import { SupportChat } from './components/SupportChat'
 
 const roleInfo: Record<UserRole, { label: string; icon: typeof ShoppingBag }> = {
   customer: { label: 'Customer', icon: ShoppingBag },
@@ -59,6 +60,7 @@ function AppShell() {
       <>
         <AuthPanel />
         <ApiInspectorDrawer />
+        <SupportChat />
       </>
     )
   }
@@ -137,6 +139,7 @@ function AppShell() {
         <span>Role-aware API workspace <span className="footer-dot">·</span> JWT secured</span>
       </footer>
       <ApiInspectorDrawer />
+      <SupportChat />
     </div>
   )
 }

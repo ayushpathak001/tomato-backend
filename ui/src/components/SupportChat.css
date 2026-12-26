@@ -1,0 +1,55 @@
+.support-chat { position: fixed; z-index: 60; right: 24px; bottom: 24px; }
+.support-launcher {
+  display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 49px;
+  padding: 0 17px; border: 0; border-radius: 99px; color: white; background: var(--tomato);
+  box-shadow: 0 10px 28px rgba(151, 75, 55, .28); font-size: 12px; font-weight: 750;
+  transition: background .15s, transform .15s;
+}
+.support-launcher:hover { background: var(--tomato-dark); transform: translateY(-2px); }
+.support-launcher.active { width: 49px; padding: 0; background: #263b32; }
+.support-panel {
+  position: absolute; right: 0; bottom: 62px; display: flex; flex-direction: column;
+  width: min(390px, calc(100vw - 32px)); height: min(610px, calc(100vh - 112px));
+  overflow: hidden; border: 1px solid #e5e9e4; border-radius: 17px; background: white;
+  box-shadow: 0 18px 55px rgba(30, 43, 36, .2);
+}
+.support-header { display: flex; align-items: center; gap: 10px; padding: 15px 16px; border-bottom: 1px solid var(--line); }
+.support-avatar, .support-welcome-icon {
+  display: grid; place-items: center; flex: none; width: 37px; height: 37px;
+  border-radius: 12px; color: var(--tomato-dark); background: #fff0e9;
+}
+.support-heading { display: grid; gap: 3px; flex: 1; }
+.support-heading strong { font-size: 13px; }
+.support-heading span { color: var(--muted); font-size: 10px; }
+.support-header-button {
+  display: grid; place-items: center; width: 31px; height: 31px; padding: 0;
+  border: 0; border-radius: 8px; color: #89958d; background: transparent;
+}
+.support-header-button:hover { color: var(--ink); background: #f4f6f2; }
+.support-messages { display: flex; flex: 1; flex-direction: column; gap: 11px; padding: 17px; overflow-y: auto; }
+.support-welcome { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.support-welcome-icon { width: 43px; height: 43px; margin-bottom: 12px; }
+.support-welcome > strong { font-size: 15px; }
+.support-welcome > p { max-width: 260px; margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.support-prompts { display: grid; gap: 7px; width: 100%; margin-top: 20px; }
+.support-prompt { padding: 9px 12px; border: 1px solid #e8ece6; border-radius: 9px; color: #50665a; background: white; text-align: left; font-size: 10px; }
+.support-prompt:hover:not(:disabled) { border-color: #d3e3d5; background: #f7faf6; }
+.support-message { max-width: 85%; padding: 10px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.55; }
+.support-message.user { align-self: flex-end; border-bottom-right-radius: 4px; color: white; background: var(--green); }
+.support-message.assistant { align-self: flex-start; border: 1px solid #edf0eb; border-bottom-left-radius: 4px; color: var(--ink); background: #f7f8f5; }
+.support-typing { display: flex; gap: 4px; padding: 13px; }
+.support-typing span { width: 5px; height: 5px; border-radius: 50%; background: #91a198; animation: support-pulse .9s ease-in-out infinite alternate; }
+.support-typing span:nth-child(2) { animation-delay: .2s; }
+.support-typing span:nth-child(3) { animation-delay: .4s; }
+@keyframes support-pulse { to { opacity: .35; transform: translateY(-3px); } }
+.support-error { margin: 0 14px 10px; padding: 9px 11px; border: 1px solid #f2d2cb; border-radius: 9px; color: #a8493d; background: #fff5f2; font-size: 10px; line-height: 1.45; }
+.support-compose { display: flex; align-items: flex-end; gap: 8px; margin: 0 13px; padding: 7px; border: 1px solid #e5eae4; border-radius: 12px; }
+.support-compose:focus-within { border-color: #95b9a1; box-shadow: 0 0 0 3px rgba(88,143,107,.08); }
+.support-compose textarea { flex: 1; max-height: 100px; resize: none; padding: 6px 5px; border: 0; box-shadow: none !important; font-size: 11px; }
+.support-send { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border: 0; border-radius: 9px; color: white; background: var(--tomato); }
+.support-send:disabled { background: #d7ded8; }
+.support-disclaimer { padding: 9px 12px 11px; color: #9aa49e; text-align: center; font-size: 9px; }
+@media (max-width: 520px) {
+  .support-chat { right: 14px; bottom: 14px; }
+  .support-panel { bottom: 60px; width: calc(100vw - 28px); height: min(610px, calc(100dvh - 90px)); }
+}

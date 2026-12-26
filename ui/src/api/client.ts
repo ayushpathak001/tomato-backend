@@ -1,4 +1,5 @@
 export type UserRole = 'customer' | 'restaurant' | 'rider' | 'admin'
+export type SupportRole = 'customer' | 'rider' | 'owner' | null
 export type RegisterRole = Exclude<UserRole, 'admin'>
 export type OrderStatus =
   | 'pending_payment'
@@ -256,10 +257,19 @@ interface RequestOptions extends Omit<RequestInit, 'body'> {
   rawBody?: string
   idempotencyKey?: string
   auth?: boolean
+  logBody?: boolean
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { body, rawBody, idempotencyKey, auth = true, headers: initialHeaders, ...init } = options
+  const {
+    body,
+    rawBody,
+    idempotencyKey,
+    auth = true,
+    logBody = true,
+    headers: initialHeaders,
+    ...init
+  } = options
   const headers = new Headers(initialHeaders)
   headers.set('Accept', 'application/json')
 
@@ -287,7 +297,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       url: path,
       status: 0,
       latencyMs: Math.round(performance.now() - startedAt),
-      requestBody: rawBody ?? body,
+      requestBody: logBody ? rawBody ?? body : undefined,
       idempotencyKey,
       note: error instanceof Error ? error.message : 'Network request failed',
     })
@@ -309,8 +319,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     url: path,
     status: response.status,
     latencyMs: Math.round(performance.now() - startedAt),
-    requestBody: rawBody ?? body,
-    responseBody,
+    requestBody: logBody ? rawBody ?? body : undefined,
+    responseBody: logBody ? responseBody : undefined,
     idempotencyKey,
   })
 
@@ -336,6 +346,19 @@ export const api = {
   root: () => request<{ message: string; status: string }>('/'),
   openapi: () => request<Record<string, unknown>>('/openapi.json', { auth: false }),
   health: () => request<HealthResponse>('/health'),
+  support: {
+    chat: (payload: {
+      message: string
+      role: SupportRole
+      order_id: number | null
+      history: Array<{ role: 'user' | 'assistant'; content: string }>
+    }) =>
+      request<{ reply: string; model: string }>('/support/chat', {
+        method: 'POST',
+        body: payload,
+        logBody: false,
+      }),
+  },
   auth: {
     register: (payload: {
       email: string

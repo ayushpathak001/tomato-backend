@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.redis import close_redis, get_redis
-from app.routers import auth, offers, orders, restaurants, riders, tracking, webhooks
+from app.routers import auth, offers, orders, restaurants, riders, support, tracking, webhooks
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:4173",
-        "http://127.0.0.1:4173",
+        "http://127.0.0.1:4173"
     ],
     allow_credentials=False,
     allow_methods=["*"],
@@ -91,6 +91,7 @@ app.include_router(riders.router)
 app.include_router(offers.router)
 app.include_router(tracking.router)
 app.include_router(webhooks.router)
+app.include_router(support.router)
 
 
 @app.get("/")

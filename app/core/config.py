@@ -19,6 +19,27 @@ class Settings(BaseSettings):
 
     WEBHOOK_SECRET: str = ""
     ENABLE_EVAL_ACTORS: bool = True
+    AI_SUPPORT_API_KEY: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "AI_SUPPORT_API_KEY",
+            "GROQ_API_KEY",
+            "XAI_API_KEY",
+        ),
+    )
+    AI_SUPPORT_MODEL: str = Field(
+        default="llama-3.3-70b-versatile",
+        validation_alias=AliasChoices("AI_SUPPORT_MODEL", "GROQ_MODEL"),
+    )
+    AI_SUPPORT_BASE_URL: str = Field(
+        default="https://api.groq.com/openai/v1",
+        validation_alias=AliasChoices(
+            "AI_SUPPORT_BASE_URL",
+            "GROQ_BASE_URL",
+            "XAI_BASE_URL",
+        ),
+    )
+    AI_SUPPORT_TIMEOUT_SECONDS: float = Field(default=20.0, gt=0, le=120)
 
     model_config = SettingsConfigDict(
         env_file=".env",

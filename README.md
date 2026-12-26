@@ -55,12 +55,18 @@ JWT_ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=1440
 WEBHOOK_SECRET=replace-with-a-long-random-webhook-secret
 ENABLE_EVAL_ACTORS=true
+GROQ_API_KEY=replace-with-your-provider-key
+GROQ_MODEL=llama-3.3-70b-versatile
 ```
 
 `DATABASE_URL` and `JWT_SECRET` are required to start the API. `WEBHOOK_SECRET` is
 required to process payment webhooks; `REDIS_URL`, `JWT_ALGORITHM`,
 `ACCESS_TOKEN_EXPIRE_MINUTES`, and `ENABLE_EVAL_ACTORS` have defaults. `JWT_SECRET`
 must contain at least 32 characters. Keep real secrets out of source control.
+AI support uses `GROQ_API_KEY` and `GROQ_MODEL` by default. Alternatively, set
+`AI_SUPPORT_API_KEY`, `AI_SUPPORT_MODEL`, and `AI_SUPPORT_BASE_URL` to use another
+OpenAI-compatible provider. For xAI, use `XAI_API_KEY`, `XAI_BASE_URL=https://api.x.ai/v1`,
+and `AI_SUPPORT_MODEL` with a model supported by that provider.
 
 ### Run API, worker, and smoke test
 
