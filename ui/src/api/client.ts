@@ -258,6 +258,7 @@ interface RequestOptions extends Omit<RequestInit, 'body'> {
   idempotencyKey?: string
   auth?: boolean
   logBody?: boolean
+  timeoutMs?: number
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -267,6 +268,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     idempotencyKey,
     auth = true,
     logBody = true,
+    timeoutMs,
     headers: initialHeaders,
     ...init
   } = options
@@ -288,8 +290,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   const startedAt = performance.now()
   let response: Response
+  const requestSignal =
+    timeoutMs === undefined
+      ? init.signal
+      : AbortSignal.timeout(timeoutMs)
   try {
-    response = await fetch(apiUrl(path), { ...init, headers, body: requestBody })
+    response = await fetch(apiUrl(path), {
+      ...init,
+      headers,
+      body: requestBody,
+      signal: requestSignal,
+    })
   } catch (error) {
     publishApiLog({
       kind: 'http',
@@ -301,6 +312,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       idempotencyKey,
       note: error instanceof Error ? error.message : 'Network request failed',
     })
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new ApiError(0, null, 'AI Support timed out. Please try again.')
+    }
     throw new ApiError(0, null, 'Could not reach the Tomato Live API.')
   }
 
@@ -357,6 +371,7 @@ export const api = {
         method: 'POST',
         body: payload,
         logBody: false,
+        timeoutMs: 30_000,
       }),
   },
   auth: {
