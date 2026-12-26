@@ -288,6 +288,26 @@ async def test_health_returns_503_when_either_dependency_is_unavailable(
     assert database_response.status_code == 503
 
 
+@pytest.mark.asyncio
+async def test_cors_preflight_allows_ui_auth_and_idempotency_headers() -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.options(
+            "/orders",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type,idempotency-key",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    allowed_headers = response.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allowed_headers
+    assert "idempotency-key" in allowed_headers
+
+
 def test_payment_webhook_openapi_documents_raw_payload_contract() -> None:
     operation = app.openapi()["paths"]["/webhooks/payments"]["post"]
     request_schema = operation["requestBody"]["content"]["application/json"]["schema"]
